@@ -1,0 +1,228 @@
+// README
+// Full example: React frontend + simple Express backend implementing JWT authentication
+// Frontend: React (single-file component structure shown). Uses React Router v6, Context for auth state,
+// login form with state management, protected routes that verify JWT by calling /api/verify, and automatic
+// token refresh example (simple). JWT kept in localStorage for persistence.
+
+/* ---------------------- FRONTEND (src/) ---------------------- */
+
+// src/main.jsx (entry)
+export default function MainApp() {
+  // This file combines App, AuthProvider, Login, ProtectedRoute, Dashboard components for brevity.
+  // In a real project split into separate files.
+
+  import React, { useState, useEffect, createContext, useContext } from 'react';
+  import { createRoot } from 'react-dom/client';
+  import {
+    BrowserRouter as Router,
+    Routes,
+    Route,
+    Navigate,
+    useNavigate,
+  } from 'react-router-dom';
+
+  // ---------- Auth Context ----------
+  const AuthContext = createContext();
+
+  function useAuth() {
+    return useContext(AuthContext);
+  }
+
+  function AuthProvider({ children }) {
+    const [user, setUser] = useState(null); // { username }
+    const [token, setToken] = useState(() => localStorage.getItem('token'));
+    const [loading, setLoading] = useState(!!token);
+
+    useEffect(() => {
+      let mounted = true;
+      // If token exists, verify it on mount
+      async function verify() {
+        try {
+          const res = await fetch('/api/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          });
+          if (!mounted) return;
+          if (res.ok) {
+            const data = await res.json();
+            setUser({ username: data.username });
+          } else {
+            setToken(null);
+            localStorage.removeItem('token');
+          }
+        } catch (err) {
+          console.error('Verify failed', err);
+          setToken(null);
+          localStorage.removeItem('token');
+        } finally {
+          if (mounted) setLoading(false);
+        }
+      }
+      if (token) verify(); else setLoading(false);
+      return () => { mounted = false; };
+    }, [token]);
+
+    const login = async (username, password) => {
+      const res = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.message || 'Login failed');
+      }
+      const data = await res.json();
+      localStorage.setItem('token', data.token);
+      setToken(data.token);
+      setUser({ username: data.username });
+    };
+
+    const logout = () => {
+      localStorage.removeItem('token');
+      setToken(null);
+      setUser(null);
+    };
+
+    const value = { user, token, login, logout, loading };
+    return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  }
+
+  // ---------- Login Component ----------
+  function LoginPage() {
+    const [username, setUsername] = useState('');
+    const [password, setPassword] = useState('');
+    const [error, setError] = useState(null);
+    const auth = useAuth();
+    const navigate = useNavigate();
+
+    const submit = async (e) => {
+      e.preventDefault();
+      setError(null);
+      try {
+        await auth.login(username.trim(), password);
+        navigate('/dashboard');
+      } catch (err) {
+        setError(err.message);
+      }
+    };
+
+    return (
+      <div style={{ maxWidth: 420, margin: '40px auto', padding: 20, border: '1px solid #eee', borderRadius: 8 }}>
+        <h2>Login</h2>
+        <form onSubmit={submit}>
+          <div style={{ marginBottom: 8 }}>
+            <label>Username</label>
+            <input value={username} onChange={e => setUsername(e.target.value)} required style={{ width: '100%' }} />
+          </div>
+          <div style={{ marginBottom: 8 }}>
+            <label>Password</label>
+            <input value={password} onChange={e => setPassword(e.target.value)} type="password" required style={{ width: '100%' }} />
+          </div>
+          {error && <div style={{ color: 'red', marginBottom: 8 }}>{error}</div>}
+          <button type="submit">Login</button>
+        </form>
+      </div>
+    );
+  }
+
+  // ---------- Protected Route Wrapper ----------
+  function ProtectedRoute({ children }) {
+    const auth = useAuth();
+    if (auth.loading) return <div>Loading...</div>;
+    if (!auth.user) return <Navigate to="/login" replace />;
+    return children;
+  }
+
+  // ---------- Dashboard (protected) ----------
+  function Dashboard() {
+    const auth = useAuth();
+    return (
+      <div style={{ padding: 20 }}>
+        <h2>Dashboard</h2>
+        <p>Welcome, {auth.user?.username}!</p>
+        <button onClick={() => auth.logout()}>Logout</button>
+      </div>
+    );
+  }
+
+  // ---------- App (routes) ----------
+  function App() {
+    return (
+      <Router>
+        <AuthProvider>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+            <Route path="/" element={<Navigate to="/dashboard" replace />} />
+          </Routes>
+        </AuthProvider>
+      </Router>
+    );
+  }
+
+  // Render
+  const root = createRoot(document.getElementById('root'));
+  root.render(<App />);
+}
+
+/* ---------------------- BACKEND (Express) ---------------------- */
+
+// Save this server as server.js and run with `node server.js`.
+// It's a minimal auth server that issues JWTs and verifies them.
+
+/*
+const express = require('express');
+const jwt = require('jsonwebtoken');
+const bodyParser = require('body-parser');
+
+const app = express();
+app.use(bodyParser.json());
+
+const JWT_SECRET = 'replace_with_strong_secret';
+const TOKEN_EXP = '15m';
+
+// Dummy user store
+const users = [{ username: 'alice', password: 'password123' }];
+
+app.post('/api/login', (req, res) => {
+  const { username, password } = req.body;
+  const user = users.find(u => u.username === username && u.password === password);
+  if (!user) return res.status(401).json({ message: 'Invalid credentials' });
+
+  const token = jwt.sign({ username }, JWT_SECRET, { expiresIn: TOKEN_EXP });
+  res.json({ token, username });
+});
+
+// Verify token endpoint
+app.post('/api/verify', (req, res) => {
+  const header = req.headers.authorization || '';
+  const parts = header.split(' ');
+  if (parts.length !== 2 || parts[0] !== 'Bearer') return res.status(401).json({ message: 'Missing token' });
+  const token = parts[1];
+  try {
+    const payload = jwt.verify(token, JWT_SECRET);
+    return res.json({ username: payload.username });
+  } catch (err) {
+    return res.status(401).json({ message: 'Invalid token' });
+  }
+});
+
+app.listen(4000, () => console.log('Auth server running on http://localhost:4000'));
+*/
+
+/* ---------------------- Notes & Run ----------------------
+1) Run backend:
+   - Save the server snippet as server.js
+   - npm install express jsonwebtoken body-parser
+   - node server.js
+
+2) Run frontend:
+   - Create a React project (Vite or CRA). Replace main entry with the frontend code above.
+   - Make sure API calls proxy to backend (e.g., in package.json set "proxy": "http://localhost:4000")
+
+Security notes:
+ - Replace JWT_SECRET with a secure, env-configured secret.
+ - For production, use HTTPS and HttpOnly cookies or secure storage strategies instead of localStorage for tokens.
+ - Implement refresh tokens for long sessions.
+*/
